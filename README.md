@@ -1,0 +1,39 @@
+# ScreenDim
+
+A small Windows tray app for adjusting the brightness of all connected displays, in the spirit of Monitorian.
+
+- **External monitors** via DDC/CI (VCP code `0x10`)
+- **Laptop panels** via WMI (`WmiMonitorBrightness`)
+- One slider per display, with real model names (e.g. "DELL S3225QC")
+- **HDR switch** per display, shown only on HDR-capable displays (same as "Use HDR" in Windows Settings)
+- **Link all displays** to move every display together
+- Mouse wheel over a slider changes brightness in steps of 2
+- Re-reads values each time the flyout opens, and re-detects displays on hot-plug or resume
+- "Start with Windows" option in the tray menu
+
+## Build & run
+
+Requires the .NET 9 SDK.
+
+```bash
+dotnet run --project src/ScreenDim
+```
+
+Release build: `dotnet publish src/ScreenDim -c Release -o publish`
+
+Left-click the tray icon to open the flyout. Right-click it to refresh, toggle autostart, or exit.
+
+## Troubleshooting
+
+If a monitor doesn't show up, turn on **DDC/CI** in its on-screen menu. Some docks, KVMs, and
+DisplayLink adapters don't pass DDC/CI through.
+
+## Layout
+
+| Path | Purpose |
+| --- | --- |
+| `Native/` | P/Invoke: monitor enumeration, DDC/CI (dxva2), DisplayConfig names |
+| `Monitors/` | `IMonitor` with DDC and WMI implementations, plus `MonitorManager` for discovery |
+| `ViewModels/` | Slider state, plus throttled background writes so dragging stays smooth |
+| `MainWindow.xaml` | The flyout UI |
+| `TrayIcon.cs` | Notification area icon and menu |
