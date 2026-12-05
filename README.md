@@ -1,4 +1,5 @@
 # ScreenDim
+<img width="553" height="313" alt="image" src="https://github.com/user-attachments/assets/23fc6f99-e872-421d-bd26-e18fa001516b" />
 
 A small Windows tray app for adjusting the brightness of all connected displays, in the spirit of Monitorian.
 
