@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using ScreenDim.Native;
 
@@ -10,42 +11,75 @@ public static class MonitorManager
     /// <summary>
     /// Finds every connected display whose brightness can be controlled, ordered left to right.
     /// Blocking: DDC/CI probing can take a few hundred milliseconds per monitor.
+    /// Throws if detection fails; a WMI failure alone does not count while other displays are found.
     /// </summary>
     public static List<IMonitor> Enumerate()
     {
         var targets = DisplayConfig.GetActiveTargets();
-        var wmiInstances = WmiMonitor.GetActiveInstanceNames();
-        var result = new List<IMonitor>();
-
-        foreach (var display in GetDisplayHandles().OrderBy(d => d.Left).ThenBy(d => d.Top))
+        var wmiInstances = new List<string>();
+        Exception? wmiError = null;
+        try
         {
-            var displayTargets = targets
-                .Where(t => string.Equals(t.GdiDeviceName, display.DeviceName, StringComparison.OrdinalIgnoreCase))
-                .ToList();
+            wmiInstances = WmiMonitor.GetActiveInstanceNames();
+        }
+        catch (Exception ex)
+        {
+            // WMI is only needed for built-in panels; external monitors can still be found.
+            wmiError = ex;
+            Trace.TraceError($"Finding built-in displays failed: {ex}");
+        }
 
-            // Built-in panels: WMI.
-            var handledInternally = false;
-            foreach (var target in displayTargets.Where(t => t.IsInternal))
-            {
-                var instance = wmiInstances.FirstOrDefault(w => WmiMonitor.Matches(w, target.DevicePath))
-                    ?? (wmiInstances.Count == 1 ? wmiInstances[0] : null);
-                if (instance is null)
-                    continue;
+        var result = new List<IMonitor>();
+        try
+        {
+            foreach (var display in GetDisplayHandles().OrderBy(d => d.Left).ThenBy(d => d.Top))
+                AddMonitors(display, targets, wmiInstances, result);
+        }
+        catch
+        {
+            // The caller never sees the monitors found so far, so release their handles here.
+            foreach (var monitor in result)
+                monitor.Dispose();
+            throw;
+        }
 
-                wmiInstances.Remove(instance);
-                result.Add(new WmiMonitor(instance, NameOr(target.FriendlyName, "Built-in display"),
-                    display.DeviceName, display.IsPrimary, new HdrControl(target)));
-                handledInternally = true;
-            }
+        // "Nothing found" would be wrong if there is a built-in panel that WMI could not tell us about.
+        if (result.Count == 0 && wmiError is not null && targets.Any(t => t.IsInternal))
+            throw new InvalidOperationException("The built-in display could not be queried.", wmiError);
 
-            // External monitors: DDC/CI. One HMONITOR can map to several physical monitors when mirroring.
-            var physicals = Dxva2.GetPhysicalMonitors(display.Handle);
-            if (handledInternally && displayTargets.Count == 1)
-            {
-                foreach (var p in physicals)
-                    Dxva2.DestroyPhysicalMonitor(p.hPhysicalMonitor);
+        return result;
+    }
+
+    private static void AddMonitors(DisplayHandle display, List<DisplayConfig.TargetInfo> targets,
+        List<string> wmiInstances, List<IMonitor> result)
+    {
+        var displayTargets = targets
+            .Where(t => string.Equals(t.GdiDeviceName, display.DeviceName, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        // Built-in panels: WMI.
+        var handledInternally = false;
+        foreach (var target in displayTargets.Where(t => t.IsInternal))
+        {
+            var instance = wmiInstances.FirstOrDefault(w => WmiMonitor.Matches(w, target.DevicePath))
+                ?? (wmiInstances.Count == 1 ? wmiInstances[0] : null);
+            if (instance is null)
                 continue;
-            }
+
+            wmiInstances.Remove(instance);
+            result.Add(new WmiMonitor(instance, NameOr(target.FriendlyName, "Built-in display"),
+                display.DeviceName, display.IsPrimary, new HdrControl(target)));
+            handledInternally = true;
+        }
+
+        // External monitors: DDC/CI. One HMONITOR can map to several physical monitors when mirroring.
+        var physicals = Dxva2.GetPhysicalMonitors(display.Handle);
+        // Handles no monitor has taken ownership of; destroyed at the end, also if something throws.
+        var unclaimed = physicals.Select(p => p.hPhysicalMonitor).ToList();
+        try
+        {
+            if (handledInternally && displayTargets.Count == 1)
+                return;
 
             var externalTargets = displayTargets.Where(t => !t.IsInternal).ToList();
             for (var i = 0; i < physicals.Length; i++)
@@ -57,13 +91,17 @@ public static class MonitorManager
                 var monitor = DdcMonitor.TryCreate(physical.hPhysicalMonitor, NameOr(name, "Display"),
                     display.DeviceName, display.IsPrimary, target is null ? null : new HdrControl(target));
                 if (monitor is null)
-                    Dxva2.DestroyPhysicalMonitor(physical.hPhysicalMonitor);
-                else
-                    result.Add(monitor);
+                    continue;
+
+                unclaimed.Remove(physical.hPhysicalMonitor);
+                result.Add(monitor);
             }
         }
-
-        return result;
+        finally
+        {
+            foreach (var handle in unclaimed)
+                Dxva2.DestroyPhysicalMonitor(handle);
+        }
     }
 
     private static List<DisplayHandle> GetDisplayHandles()

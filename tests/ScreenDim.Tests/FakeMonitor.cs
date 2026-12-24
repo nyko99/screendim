@@ -18,13 +18,19 @@ internal sealed class FakeMonitor : IMonitor
     /// <summary>Runs inside every write, after it was recorded. May block or throw.</summary>
     public Action<int>? OnWrite { get; set; }
 
-    public int? GetBrightness() => Brightness;
+    /// <summary>Decides whether a write is accepted; by default all are.</summary>
+    public Func<int, bool>? AcceptWrite { get; set; }
+
+    /// <summary>Replaces <see cref="Brightness"/> as the source of reads. May block or throw.</summary>
+    public Func<int?>? OnRead { get; set; }
+
+    public int? GetBrightness() => OnRead is { } read ? read() : Brightness;
 
     public bool SetBrightness(int percent)
     {
         _writes.Add(percent);
         OnWrite?.Invoke(percent);
-        return true;
+        return AcceptWrite?.Invoke(percent) ?? true;
     }
 
     /// <summary>Waits for the next write to arrive and returns its value.</summary>
