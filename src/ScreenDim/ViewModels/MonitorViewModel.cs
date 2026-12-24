@@ -7,9 +7,15 @@ public sealed class MonitorViewModel : ObservableObject, IDisposable
 {
     private readonly IMonitor _monitor;
     private readonly object _writeGate = new();
+    private readonly SynchronizationContext? _uiContext = SynchronizationContext.Current;
+
+    // Guarded by _writeGate.
     private double _brightness;
+    private int _lastGood; // Last value the monitor is known to have had.
+    private int _changeCount; // Counts slider moves, to detect that a hardware reading is outdated.
     private int _pendingWrite = -1;
     private bool _writing;
+
     private bool _isHdrSupported;
     private bool _isHdrEnabled;
     private bool _isSwitchingHdr;
@@ -18,6 +24,7 @@ public sealed class MonitorViewModel : ObservableObject, IDisposable
     {
         _monitor = monitor;
         _brightness = brightness;
+        _lastGood = brightness;
         _isHdrSupported = hdr.IsSupported;
         _isHdrEnabled = hdr.IsEnabled;
     }
@@ -31,7 +38,11 @@ public sealed class MonitorViewModel : ObservableObject, IDisposable
 
     public double Brightness
     {
-        get => _brightness;
+        get
+        {
+            lock (_writeGate)
+                return _brightness;
+        }
         set
         {
             if (!CanAdjustBrightness)
@@ -69,7 +80,7 @@ public sealed class MonitorViewModel : ObservableObject, IDisposable
     public void ApplyLinkedDelta(double delta)
     {
         if (CanAdjustBrightness)
-            Apply(_brightness + delta);
+            Apply(Brightness + delta);
     }
 
     /// <summary>Re-reads the hardware value, e.g. after it was changed with the monitor's own buttons.</summary>
@@ -85,14 +96,16 @@ public sealed class MonitorViewModel : ObservableObject, IDisposable
             }
         }
 
-        var value = await Task.Run(_monitor.GetBrightness);
+        int change;
         lock (_writeGate)
         {
-            if (_writing || _pendingWrite >= 0)
+            // A reading taken during a write may be outdated by the time it arrives.
+            if (_writing)
                 return;
+            change = _changeCount;
         }
-        if (value is int v)
-            SetField(ref _brightness, v, nameof(Brightness));
+        if (await Task.Run(_monitor.GetBrightness) is int value)
+            ShowActual(value, change);
     }
 
     private async Task SwitchHdrAsync(bool enable)
@@ -131,54 +144,119 @@ public sealed class MonitorViewModel : ObservableObject, IDisposable
     private double Apply(double value)
     {
         value = Math.Round(Math.Clamp(value, 0, 100));
-        var delta = value - _brightness;
-        if (delta == 0)
-            return 0;
+        double delta;
+        bool startWriter;
+        lock (_writeGate)
+        {
+            delta = value - _brightness;
+            if (delta == 0)
+                return 0;
 
-        _brightness = value;
+            _brightness = value;
+            _changeCount++;
+            _pendingWrite = (int)value;
+            startWriter = !_writing;
+            _writing = true;
+        }
+
+        if (startWriter)
+            Task.Run(WritePending);
         OnPropertyChanged(nameof(Brightness));
-        QueueWrite((int)value);
         return delta;
     }
 
     // DDC/CI writes take tens of milliseconds. While dragging, only the latest value is sent
     // so the monitor never lags behind the slider.
-    private void QueueWrite(int value)
+    private void WritePending()
+    {
+        while (true)
+        {
+            int next, change;
+            lock (_writeGate)
+            {
+                if (_pendingWrite < 0)
+                {
+                    _writing = false;
+                    return;
+                }
+                next = _pendingWrite;
+                change = _changeCount;
+                _pendingWrite = -1;
+            }
+            // Keep the loop alive: leaving it here would keep _writing set and block all later writes.
+            try
+            {
+                if (_monitor.SetBrightness(next))
+                {
+                    lock (_writeGate)
+                        _lastGood = next;
+                    continue;
+                }
+                Trace.TraceError($"Setting brightness of {Name} failed: the monitor rejected {next}%.");
+            }
+            catch (Exception ex)
+            {
+                Trace.TraceError($"Setting brightness of {Name} failed: {ex}");
+            }
+            try
+            {
+                RevertFailedWrite(change);
+            }
+            catch (Exception ex)
+            {
+                Trace.TraceError($"Reverting the brightness slider of {Name} failed: {ex}");
+            }
+        }
+    }
+
+    /// <summary>Brings the slider back to what the monitor really shows, unless it was moved again.</summary>
+    private void RevertFailedWrite(int change)
     {
         lock (_writeGate)
         {
-            _pendingWrite = value;
-            if (_writing)
+            if (change != _changeCount)
                 return;
-            _writing = true;
         }
 
-        Task.Run(() =>
+        int? actual = null;
+        try
         {
-            while (true)
-            {
-                int next;
-                lock (_writeGate)
-                {
-                    if (_pendingWrite < 0)
-                    {
-                        _writing = false;
-                        return;
-                    }
-                    next = _pendingWrite;
-                    _pendingWrite = -1;
-                }
-                try
-                {
-                    _monitor.SetBrightness(next);
-                }
-                catch (Exception ex)
-                {
-                    // Keep the loop alive: leaving it here would keep _writing set and block all later writes.
-                    Trace.TraceError($"Setting brightness of {Name} failed: {ex}");
-                }
-            }
-        });
+            actual = _monitor.GetBrightness();
+        }
+        catch (Exception ex)
+        {
+            Trace.TraceError($"Reading brightness of {Name} failed: {ex}");
+        }
+
+        int value;
+        lock (_writeGate)
+        {
+            // Remember the reading even if the slider has moved on; the next write may fail as well.
+            if (actual is int v)
+                _lastGood = v;
+            value = _lastGood;
+        }
+
+        // On the UI thread the slider and _brightness change together, so a drag never sees them differ.
+        if (_uiContext is null)
+            ShowActual(value, change);
+        else
+            _uiContext.Post(_ => ShowActual(value, change), null);
+    }
+
+    /// <summary>Shows a hardware value without writing it back, unless the slider was moved since <paramref name="change"/>.</summary>
+    private void ShowActual(int value, int change)
+    {
+        lock (_writeGate)
+        {
+            if (change != _changeCount)
+                return;
+            _lastGood = value;
+            if (_brightness == value)
+                return;
+            _brightness = value;
+        }
+        OnPropertyChanged(nameof(Brightness));
     }
 
     public void Dispose() => _monitor.Dispose();
