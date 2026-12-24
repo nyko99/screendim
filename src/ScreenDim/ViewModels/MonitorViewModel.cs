@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using ScreenDim.Monitors;
 
 namespace ScreenDim.ViewModels;
@@ -167,7 +168,15 @@ public sealed class MonitorViewModel : ObservableObject, IDisposable
                     next = _pendingWrite;
                     _pendingWrite = -1;
                 }
-                _monitor.SetBrightness(next);
+                try
+                {
+                    _monitor.SetBrightness(next);
+                }
+                catch (Exception ex)
+                {
+                    // Keep the loop alive: leaving it here would keep _writing set and block all later writes.
+                    Trace.TraceError($"Setting brightness of {Name} failed: {ex}");
+                }
             }
         });
     }
