@@ -25,7 +25,10 @@ internal sealed class WmiMonitor : IMonitor
     public bool IsPrimary { get; }
     public HdrControl? Hdr { get; }
 
-    /// <summary>Instance names of all active WMI-controllable panels (empty on most desktops).</summary>
+    /// <summary>
+    /// Instance names of all active WMI-controllable panels (empty on most desktops).
+    /// Throws if WMI itself fails, e.g. a COMException right after resume.
+    /// </summary>
     public static List<string> GetActiveInstanceNames()
     {
         var names = new List<string>();
@@ -42,7 +45,7 @@ internal sealed class WmiMonitor : IMonitor
                 }
             }
         }
-        catch (ManagementException)
+        catch (ManagementException ex) when (ex.ErrorCode is ManagementStatus.NotSupported or ManagementStatus.InvalidClass)
         {
             // "Not supported" on machines without a WMI brightness provider.
         }
