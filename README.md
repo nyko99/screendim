@@ -12,6 +12,16 @@ A small Windows tray app for adjusting the brightness of all connected displays,
 - Re-reads values each time the flyout opens, and re-detects displays on hot-plug or resume
 - "Start with Windows" option in the tray menu
 
+## Install
+
+Download `ScreenDim.exe` from the [latest release](https://github.com/nyko99/screendim/releases/latest), put it in a
+permanent folder and run it (64-bit Windows, no .NET needed). Windows may warn about an unknown publisher because the
+file isn't signed. For autostart, tick "Start with Windows" in the tray menu.
+
+To update, exit ScreenDim and replace the file.
+
+To publish a new version, push a tag: `git tag v0.2.0`, then `git push origin v0.2.0`.
+
 ## Build & run
 
 Requires the .NET 9 SDK.
