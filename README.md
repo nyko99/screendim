@@ -22,6 +22,8 @@ dotnet run --project src/ScreenDim
 
 Release build: `dotnet publish src/ScreenDim -c Release -o publish`
 
+Tests (no display hardware needed): `dotnet test tests/ScreenDim.Tests`
+
 Left-click the tray icon to open the flyout. Right-click it to refresh, toggle autostart, or exit.
 
 ## Troubleshooting
